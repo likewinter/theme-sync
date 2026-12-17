@@ -67,3 +67,11 @@ release:
 	@if [ -z "$(strip $(VERSION))" ]; then echo "Usage: make release VERSION=1.1.0"; exit 1; fi
 	@git tag v$(VERSION)
 	@git push origin v$(VERSION)
+
+.PHONY: ui-test
+ui-test:
+	@mkdir -p $(MODULE_CACHE)
+	@swiftc -sdk $(SDK_PATH) -target arm64-apple-macosx$(MIN_TARGET) \
+		-module-cache-path $(MODULE_CACHE) -parse-as-library -D UI_TESTS \
+		-o $(BUILD_DIR)/ThemeSyncUITests Sources/ThemeSync/*.swift Tests/ThemeSyncTests/SettingsTests.swift
+	@$(BUILD_DIR)/ThemeSyncUITests

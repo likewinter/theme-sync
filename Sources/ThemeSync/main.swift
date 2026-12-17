@@ -3,9 +3,10 @@ import AppKit
 import ServiceManagement
 import os.log
 
-private final class ThemeWatcher: ObservableObject {
+final class ThemeWatcher: ObservableObject {
     @Published private(set) var lastRun: ScriptRunReport? = {
-        guard let data = UserDefaults.standard.data(forKey: DefaultsKeys.lastRun) else { return nil }
+        guard !UserDefaults.standard.bool(forKey: DefaultsKeys.forgetReports),
+              let data = UserDefaults.standard.data(forKey: DefaultsKeys.lastRun) else { return nil }
         return try? JSONDecoder().decode(ScriptRunReport.self, from: data)
     }()
     @Published private(set) var testStates: [Bool: ScriptTestState] = [:]
@@ -14,8 +15,8 @@ private final class ThemeWatcher: ObservableObject {
     private var observer: NSObjectProtocol?
     private let logger = Logger(subsystem: "com.likewinter.theme-sync", category: "ThemeWatcher")
     private let runner = ScriptRunner()
-    private lazy var scheduler = ThemeScriptScheduler { [weak self] isDark in
-        self?.executeScript(isDark: isDark)
+    private lazy var scheduler = ThemeScriptScheduler { [weak self] isDark, configuration in
+        self?.executeScript(isDark: isDark, configuration: configuration)
     }
 
     var onModeChange: ((Bool) -> Void)?
@@ -46,12 +47,40 @@ private final class ThemeWatcher: ObservableObject {
         scheduler.themeDidChange(isDark: isDark)
     }
 
+    func canRun(isDark: Bool) -> Bool {
+        !isTesting && ScriptConfiguration(isDark: isDark).isConfigured
+    }
+
+    func setSaveHistory(_ save: Bool) {
+        UserDefaults.standard.set(!save, forKey: DefaultsKeys.forgetReports)
+        if save, let report = lastRun {
+            saveReport(report)
+        } else {
+            UserDefaults.standard.removeObject(forKey: DefaultsKeys.lastRun)
+        }
+    }
+
+    private func saveReport(_ report: ScriptRunReport) {
+        if !UserDefaults.standard.bool(forKey: DefaultsKeys.forgetReports),
+           let data = try? JSONEncoder().encode(report) {
+            UserDefaults.standard.set(data, forKey: DefaultsKeys.lastRun)
+        }
+    }
+
+    func clearHistory() {
+        UserDefaults.standard.removeObject(forKey: DefaultsKeys.lastRun)
+        lastRun = nil
+        testStates = testStates.filter { _, state in
+            if case .finished = state { return false }
+            return true
+        }
+    }
+
     func runForMode(isDark: Bool) {
-        guard !isTesting else { return }
-        let configuration = ScriptConfiguration(isDark: isDark)
+        guard canRun(isDark: isDark) else { return }
         isTesting = true
         testStates[isDark] = .queued
-        scheduler.runManually(isDark: isDark) { [weak self] in
+        scheduler.runManually(isDark: isDark) { [weak self] configuration in
             guard let self else { return }
             DispatchQueue.main.async { self.testStates[isDark] = .running }
             let report = self.runner.run(configuration: configuration, isDark: isDark)
@@ -65,9 +94,8 @@ private final class ThemeWatcher: ObservableObject {
         return match == .darkAqua
     }
 
-    private func executeScript(isDark: Bool) {
-        let configuration = ScriptConfiguration(isDark: isDark)
-        guard !configuration.path.isEmpty else {
+    private func executeScript(isDark: Bool, configuration: ScriptConfiguration) {
+        guard configuration.isConfigured else {
             logger.debug("No script path configured for \(isDark ? "dark" : "light") mode")
             return
         }
@@ -82,10 +110,8 @@ private final class ThemeWatcher: ObservableObject {
         } else {
             logger.error("Script did not succeed: \(report.summary)")
         }
-        if let data = try? JSONEncoder().encode(report) {
-            UserDefaults.standard.set(data, forKey: DefaultsKeys.lastRun)
-        }
         DispatchQueue.main.async {
+            self.saveReport(report)
             self.lastRun = report
             if isTest {
                 self.testStates[report.isDark] = .finished(report)
@@ -98,7 +124,8 @@ private final class ThemeWatcher: ObservableObject {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
-    private let watcher = ThemeWatcher()
+    let watcher = ThemeWatcher()
+    private let modeItem = NSMenuItem()
     private var lastRunItem: NSMenuItem?
     private var darkRunItem: NSMenuItem?
     private var lightRunItem: NSMenuItem?
@@ -114,7 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let defaults = UserDefaults.standard
         let isFirstLaunch = !defaults.bool(forKey: DefaultsKeys.hasLaunched)
         defaults.set(true, forKey: DefaultsKeys.hasLaunched)
-        if isFirstLaunch && ScriptConfiguration(isDark: true).path.isEmpty && ScriptConfiguration(isDark: false).path.isEmpty {
+        if isFirstLaunch && !ScriptConfiguration(isDark: true).isConfigured && !ScriptConfiguration(isDark: false).isConfigured {
             openSettings()
         }
     }
@@ -146,19 +173,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setupMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
-            button.title = "TS"
+            button.title = UserDefaults.standard.bool(forKey: DefaultsKeys.showInitials) ? "TS" : ""
             button.imagePosition = .imageLeft
         }
         item.isVisible = true
 
+        item.menu = makeMenu()
+        statusItem = item
+    }
+
+    func makeMenu() -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
-        menu.addItem(NSMenuItem(title: "Open Settings", action: #selector(openSettings), keyEquivalent: ","))
-        menu.addItem(.separator())
+        menu.addItem(modeItem)
         let lastRun = NSMenuItem(title: "No script has run yet", action: #selector(showLastRun), keyEquivalent: "")
         lastRun.target = self
         menu.addItem(lastRun)
         lastRunItem = lastRun
+        menu.addItem(.separator())
         let darkRun = NSMenuItem(title: "Run Dark Script", action: #selector(runDarkScript), keyEquivalent: "")
         let lightRun = NSMenuItem(title: "Run Light Script", action: #selector(runLightScript), keyEquivalent: "")
         darkRun.target = self
@@ -168,10 +200,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         darkRunItem = darkRun
         lightRunItem = lightRun
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ","))
+        menu.addItem(NSMenuItem(title: "Quit ThemeSync", action: #selector(quitApp), keyEquivalent: "q"))
 
-        item.menu = menu
-        statusItem = item
+        return menu
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -180,7 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem === lastRunItem { return watcher.lastRun != nil }
-        if menuItem === darkRunItem || menuItem === lightRunItem { return !watcher.isTesting }
+        if menuItem === darkRunItem { return watcher.canRun(isDark: true) }
+        if menuItem === lightRunItem { return watcher.canRun(isDark: false) }
         return true
     }
 
@@ -201,8 +234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateIcon(isDark: Bool) {
+        modeItem.title = isDark ? "Dark Mode" : "Light Mode"
         let symbolName = isDark ? "moon.fill" : "sun.max.fill"
-        statusItem?.button?.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: isDark ? "Dark mode" : "Light mode")
+        statusItem?.button?.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "ThemeSync, " + modeItem.title)
     }
 
     @objc private func runDarkScript() {
@@ -220,9 +254,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
-        let hosting = NSHostingController(rootView: SettingsView(watcher: watcher))
+        let hosting = NSHostingController(rootView: SettingsView(watcher: watcher) { [weak self] show in
+            self?.statusItem?.button?.title = show ? "TS" : ""
+        })
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 580, height: 280),
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 520),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -261,6 +297,7 @@ private struct RunDetailsView: View {
     }
 }
 
+#if !UI_TESTS
 @main
 struct MainApp {
     static let delegate = AppDelegate()
@@ -273,12 +310,17 @@ struct MainApp {
     }
 }
 
-private struct SettingsView: View {
+#endif
+
+struct SettingsView: View {
+    @AppStorage(DefaultsKeys.showInitials) private var showInitials = false
+    @AppStorage(DefaultsKeys.forgetReports) private var forgetReports = false
     @ObservedObject var watcher: ThemeWatcher
     @AppStorage(DefaultsKeys.darkPath) private var scriptPathDark: String = ""
     @AppStorage(DefaultsKeys.lightPath) private var scriptPathLight: String = ""
     @AppStorage(DefaultsKeys.darkArgs) private var scriptArgsDark: String = ""
     @AppStorage(DefaultsKeys.lightArgs) private var scriptArgsLight: String = ""
+    let updateInitials: (Bool) -> Void
     @State private var loginEnabled = false
     @State private var loginError: String?
     @State private var loginNeedsApproval = false
@@ -286,48 +328,12 @@ private struct SettingsView: View {
     private let logger = Logger(subsystem: "com.likewinter.theme-sync", category: "Settings")
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text("Script on Dark").frame(width: 100, alignment: .leading)
-                    TextField("", text: $scriptPathDark)
-                        .accessibilityLabel("Dark script path")
-                    Button("Choose…") { scriptPathDark = pickScriptPath(current: scriptPathDark) }
-                    Button("Test") { watcher.runForMode(isDark: true) }
-                        .disabled(watcher.isTesting || scriptPathDark.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .help("Run the dark script without changing system appearance.")
-                        .accessibilityLabel("Test dark script")
-                }
-                HStack(spacing: 8) {
-                    Text("Args on Dark").frame(width: 100, alignment: .leading)
-                    TextField("", text: $scriptArgsDark)
-                        .accessibilityLabel("Dark script arguments")
-                }
-                scriptFeedback(isDark: true)
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Dark mode script")
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text("Script on Light").frame(width: 100, alignment: .leading)
-                    TextField("", text: $scriptPathLight)
-                        .accessibilityLabel("Light script path")
-                    Button("Choose…") { scriptPathLight = pickScriptPath(current: scriptPathLight) }
-                    Button("Test") { watcher.runForMode(isDark: false) }
-                        .disabled(watcher.isTesting || scriptPathLight.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .help("Run the light script without changing system appearance.")
-                        .accessibilityLabel("Test light script")
-                }
-                HStack(spacing: 8) {
-                    Text("Args on Light").frame(width: 100, alignment: .leading)
-                    TextField("", text: $scriptArgsLight)
-                        .accessibilityLabel("Light script arguments")
-                }
-                scriptFeedback(isDark: false)
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Light mode script")
-            Text("Scripts receive THEME_MODE=dark or THEME_MODE=light as an environment variable.")
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Run a script automatically when your Mac switches to Dark or Light Mode.")
+                .foregroundColor(.secondary)
+            ScriptConfigurationView(watcher: watcher, isDark: true, path: $scriptPathDark, arguments: $scriptArgsDark)
+            ScriptConfigurationView(watcher: watcher, isDark: false, path: $scriptPathLight, arguments: $scriptArgsLight)
+            Text("Scripts receive THEME_MODE=dark or THEME_MODE=light.")
                 .font(.caption)
                 .foregroundColor(.secondary)
             Divider()
@@ -349,6 +355,17 @@ private struct SettingsView: View {
                         .buttonStyle(.link)
                 }
             }
+            Toggle("Show TS beside the menu bar icon", isOn: $showInitials)
+                .onChange(of: showInitials, perform: updateInitials)
+            HStack {
+                Toggle("Keep last run and output between launches", isOn: Binding(
+                    get: { !forgetReports },
+                    set: watcher.setSaveHistory
+                ))
+                Spacer()
+                Button("Clear History") { watcher.clearHistory() }
+                    .disabled(watcher.lastRun == nil)
+            }
         }
         .padding(20)
         .frame(width: 580)
@@ -356,36 +373,6 @@ private struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshLoginStatus()
         }
-    }
-
-    @ViewBuilder
-    private func scriptFeedback(isDark: Bool) -> some View {
-        let configuration = ScriptConfiguration(
-            path: isDark ? scriptPathDark : scriptPathLight,
-            arguments: isDark ? scriptArgsDark : scriptArgsLight
-        )
-        VStack(alignment: .leading, spacing: 0) {
-            if let state = watcher.testStates[isDark] {
-                switch state {
-                case .queued:
-                    Text("Waiting for the current script to finish…").foregroundColor(.secondary)
-                case .running:
-                    Text("Testing \(isDark ? "dark" : "light") script…").foregroundColor(.secondary)
-                case .finished(let report):
-                    if report.path == configuration.path && report.arguments == configuration.arguments {
-                        Text(report.summary).foregroundColor(report.succeeded ? .secondary : .red)
-                            .textSelection(.enabled)
-                    } else if !configuration.path.isEmpty, let problem = configuration.problem {
-                        Text(problem).foregroundColor(.red)
-                    }
-                }
-            } else if !configuration.path.isEmpty, let problem = configuration.problem {
-                Text(problem).foregroundColor(.red)
-            }
-        }
-        .font(.caption)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.leading, 108)
     }
 
     private func refreshLoginStatus() {
@@ -408,6 +395,96 @@ private struct SettingsView: View {
         }
         refreshLoginStatus()
     }
+}
+
+private struct ScriptConfigurationView: View {
+    @ObservedObject var watcher: ThemeWatcher
+    let isDark: Bool
+    @Binding var path: String
+    @Binding var arguments: String
+    @State private var checked: ScriptConfiguration?
+    @State private var problem: String?
+    @State private var showingDetails = false
+
+    private var mode: String { isDark ? "Dark" : "Light" }
+
+    var body: some View {
+        let config = ScriptConfiguration(path: path, arguments: arguments)
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("\(mode) Mode", systemImage: isDark ? "moon.fill" : "sun.max.fill")
+                        .font(.headline)
+                    Spacer()
+                    Button { watcher.runForMode(isDark: isDark) } label: {
+                        Label("Test", systemImage: "play.fill")
+                    }
+                    .disabled(watcher.isTesting || !config.isConfigured)
+                    .help("Run the script without changing system appearance.")
+                    .accessibilityLabel("Test \(mode) script")
+                }
+                HStack {
+                    Text("Script").frame(width: 76, alignment: .leading)
+                    TextField("Path to executable", text: $path)
+                        .accessibilityLabel("\(mode) script path")
+                    Button("Choose…") { path = pickScriptPath(current: path) }
+                        .accessibilityLabel("Choose \(mode) script")
+                }
+                HStack {
+                    Text("Arguments").frame(width: 76, alignment: .leading)
+                    TextField("Optional", text: $arguments)
+                        .accessibilityLabel("\(mode) script arguments")
+                }
+                feedback(config)
+                    .font(.caption)
+                    .padding(.leading, 84)
+                    .frame(minHeight: 18)
+            }
+            .padding(6)
+        }
+        .task(id: config) {
+            checked = nil
+            guard config.isConfigured else { return }
+            do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+            let result = await Task.detached(priority: .utility) { config.problem }.value
+            guard !Task.isCancelled else { return }
+            problem = result
+            checked = config
+        }
+    }
+
+    @ViewBuilder
+    private func feedback(_ config: ScriptConfiguration) -> some View {
+        switch watcher.testStates[isDark] {
+        case .queued:
+            Label("Waiting for the current script…", systemImage: "clock")
+        case .running:
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("Running \(mode) script…")
+            }
+        case .finished(let report) where report.path == path && report.arguments == arguments:
+            HStack {
+                Label(report.summary, systemImage: report.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundColor(report.succeeded ? .secondary : .red)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("View Details") { showingDetails = true }
+                    .buttonStyle(.link)
+                    .fixedSize()
+                    .popover(isPresented: $showingDetails) { RunDetailsView(report: report) }
+            }
+        default:
+            if !config.isConfigured {
+                Text("Choose an executable script.").foregroundColor(.secondary)
+            } else if checked != config {
+                Text("Checking script…").foregroundColor(.secondary)
+            } else if let problem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundColor(.red)
+            } else {
+                Label("Ready", systemImage: "checkmark.circle").foregroundColor(.secondary)
+            }
+        }
+    }
 
     private func pickScriptPath(current: String) -> String {
         let panel = NSOpenPanel()
@@ -420,26 +497,12 @@ private struct SettingsView: View {
 
         if !current.isEmpty {
             let url = URL(fileURLWithPath: current)
-            if FileManager.default.fileExists(atPath: current) {
-                panel.directoryURL = url.deletingLastPathComponent()
-            }
+            panel.directoryURL = url.deletingLastPathComponent()
         }
 
         let response = panel.runModal()
         guard response == .OK, let url = panel.url else { return current }
-        
-        // Validate the selected file is executable
-        let path = url.path
-        if !FileManager.default.isExecutableFile(atPath: path) {
-            // Show alert about non-executable file
-            let alert = NSAlert()
-            alert.messageText = "File Not Executable"
-            alert.informativeText = "The selected file is not executable. Please choose an executable script or make the file executable."
-            alert.alertStyle = .warning
-            alert.runModal()
-            return current
-        }
-        
-        return path
+
+        return url.path
     }
 }

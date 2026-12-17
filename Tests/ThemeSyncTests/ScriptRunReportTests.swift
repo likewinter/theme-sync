@@ -53,7 +53,7 @@ func testConfiguredRunPreservesArgumentsAndThemeEnvironment() throws {
     """.write(to: script, atomically: true, encoding: .utf8)
     try makeExecutable(script)
     let defaults = MemoryDefaults(values: [
-        DefaultsKeys.lightPath: "  \(script.path)  ",
+        DefaultsKeys.lightPath: script.path,
         DefaultsKeys.lightArgs: "value\\ "
     ])
     let configuration = ScriptConfiguration(isDark: false, defaults: defaults)
@@ -142,14 +142,13 @@ func testSchedulerUsesManualConfigurationCapturedWhenRequested() throws {
     let release = DispatchSemaphore(value: 0)
     let finished = DispatchSemaphore(value: 0)
     defer { release.signal() }
-    let scheduler = ThemeScriptScheduler(defaults: defaults) { _ in
+    let scheduler = ThemeScriptScheduler(defaults: defaults) { _, _ in
         started.signal()
         release.wait()
     }
     scheduler.start(isDark: true)
     try awaitSignal(started, "automatic run should start")
-    let snapshot = ScriptConfiguration(isDark: true, defaults: defaults)
-    scheduler.runManually(isDark: true) {
+    scheduler.runManually(isDark: true) { snapshot in
         _ = ScriptRunner(timeout: 2).run(configuration: snapshot, isDark: true)
         finished.signal()
     }
@@ -157,4 +156,42 @@ func testSchedulerUsesManualConfigurationCapturedWhenRequested() throws {
     release.signal()
     try awaitSignal(finished, "queued manual test should finish")
     try assertEqual(try String(contentsOf: output, encoding: .utf8), "original", "queued test must execute its original configuration")
+}
+
+func testExactScriptPath() throws {
+    let directory = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    for name in ["script", "script "] {
+        let url = directory.appendingPathComponent(name)
+        try "#!/bin/sh\nprintf '%s' '\(name)'".write(to: url, atomically: true, encoding: .utf8)
+        try makeExecutable(url)
+    }
+    let config = ScriptConfiguration(path: directory.appendingPathComponent("script ").path, arguments: "")
+    try assertEqual(ScriptRunner().run(configuration: config, isDark: true).output, "script ", "exact selected path")
+    try assertFalse(ScriptConfiguration(path: "  ", arguments: "").isConfigured, "blank paths are unavailable")
+}
+
+func testQueuedAutomaticSnapshot() throws {
+    let defaults = MemoryDefaults(values: [DefaultsKeys.darkPath: "/bin/echo", DefaultsKeys.darkArgs: "original"])
+    let release = DispatchSemaphore(value: 0)
+    let started = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let scheduler = ThemeScriptScheduler(defaults: defaults) { dark, config in
+        if dark {
+            defaults.set(config.path, forKey: "receivedPath")
+            defaults.set(config.arguments, forKey: "receivedArgs")
+        } else {
+            started.signal()
+            release.wait()
+        }
+    }
+    scheduler.runManually(isDark: false)
+    try awaitSignal(started, "manual execution started")
+    scheduler.themeDidChange(isDark: true)
+    defaults.set("/bin/false", forKey: DefaultsKeys.darkPath)
+    defaults.set("edited", forKey: DefaultsKeys.darkArgs)
+    release.signal()
+    try awaitSignal(defaults.acknowledged, "queued execution finished")
+    try assertEqual(defaults.string(forKey: "receivedPath"), "/bin/echo", "original path")
+    try assertEqual(defaults.string(forKey: "receivedArgs"), "original", "original arguments")
 }

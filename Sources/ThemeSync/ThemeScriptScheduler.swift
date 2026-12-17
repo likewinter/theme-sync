@@ -8,6 +8,8 @@ enum DefaultsKeys {
     static let lastIsDark = "lastIsDark"
     static let pendingThemeChange = "pendingThemeChange"
     static let lastRun = "lastScriptRun"
+    static let showInitials = "showInitials"
+    static let forgetReports = "forgetReports"
     static let hasLaunched = "hasLaunched"
 }
 
@@ -15,17 +17,18 @@ final class ThemeScriptScheduler {
     private struct Request {
         let isDark: Bool
         let themeChangeID: String?
-        var manualExecution: (() -> Void)? = nil
+        let configuration: ScriptConfiguration
+        var manualExecution: ((ScriptConfiguration) -> Void)? = nil
     }
 
     private let defaults: UserDefaults
-    private let execute: (Bool) -> Void
+    private let execute: (Bool, ScriptConfiguration) -> Void
     private let queue = DispatchQueue(label: "ThemeSync.ScriptRunner", qos: .utility)
     private let lock = NSLock()
     private var pending: [Request] = []
     private var isExecuting = false
 
-    init(defaults: UserDefaults = .standard, execute: @escaping (Bool) -> Void) {
+    init(defaults: UserDefaults = .standard, execute: @escaping (Bool, ScriptConfiguration) -> Void) {
         self.defaults = defaults
         self.execute = execute
     }
@@ -38,9 +41,11 @@ final class ThemeScriptScheduler {
         requestTheme(isDark: isDark, recoverPending: false)
     }
 
-    func runManually(isDark: Bool, execute: (() -> Void)? = nil) {
+    func runManually(isDark: Bool, execute: ((ScriptConfiguration) -> Void)? = nil) {
         lock.lock()
-        enqueue(Request(isDark: isDark, themeChangeID: nil, manualExecution: execute))
+        enqueue(Request(isDark: isDark, themeChangeID: nil,
+                        configuration: ScriptConfiguration(isDark: isDark, defaults: defaults),
+                        manualExecution: execute))
         let shouldStart = beginExecutionIfNeeded()
         lock.unlock()
         if shouldStart { drainQueue() }
@@ -61,7 +66,8 @@ final class ThemeScriptScheduler {
         // must recover the current theme even if the previous run never began.
         defaults.set(requestID, forKey: DefaultsKeys.pendingThemeChange)
         defaults.set(isDark, forKey: DefaultsKeys.lastIsDark)
-        enqueue(Request(isDark: isDark, themeChangeID: requestID))
+        enqueue(Request(isDark: isDark, themeChangeID: requestID,
+                        configuration: ScriptConfiguration(isDark: isDark, defaults: defaults)))
         let shouldStart = beginExecutionIfNeeded()
         lock.unlock()
         if shouldStart { drainQueue() }
@@ -85,9 +91,9 @@ final class ThemeScriptScheduler {
             guard let self else { return }
             while let request = self.takeNextRequest() {
                 if let manualExecution = request.manualExecution {
-                    manualExecution()
+                    manualExecution(request.configuration)
                 } else {
-                    self.execute(request.isDark)
+                    self.execute(request.isDark, request.configuration)
                 }
                 self.complete(request)
             }

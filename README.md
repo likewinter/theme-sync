@@ -36,16 +36,14 @@ This creates `build/ThemeSync.app`. The bundle is stamped with the latest git ta
 ## Usage
 
 1. Launch the app (double-click the `.app`). Settings opens automatically on the first launch if no scripts are configured.
-2. Click the menu bar item (shows as "TS" with a sun or moon icon).
-3. Click **Open Settings** to configure your scripts:
-   - `Script on Dark` - path to script that runs when switching to Dark mode
-   - `Args on Dark` - optional command-line arguments for the dark mode script
-   - `Script on Light` - path to script that runs when switching to Light mode
-   - `Args on Light` - optional command-line arguments for the light mode script
-   - `Launch at Login` - automatically start ThemeSync when you log in
+2. Click the menu bar item (a sun or moon icon, optionally with “TS”).
+3. Click **Settings…** to configure your scripts:
+   - In **Dark Mode** and **Light Mode**, enter an executable path and optional arguments. Leave a path empty to skip that mode.
+   - Enable **Launch at Login** to start ThemeSync when you log in.
+   - Enable **Show TS beside the menu bar icon** to display the initials.
 4. Use the **Choose…** buttons to browse for script files.
-5. Click **Test** beside either script to run it without toggling system appearance. The result appears below its arguments. You can also use **Run Dark Script** / **Run Light Script** from the menu.
-6. Click the menu's **Last run** entry to inspect the result, time, script path, arguments, and output. Only the most recent execution is saved.
+5. Click **Test** in either section to run it without toggling system appearance. The result appears below its arguments. Click **View Details** for output and timing. You can also use **Run Dark Script** / **Run Light Script** from the menu.
+6. Click the menu's **Last run** entry to inspect the result, time, script path, arguments, and output. By default, ThemeSync saves the latest report, including arguments and output, in local preferences. If scripts print sensitive data, turn off **Keep last run and output between launches**. This removes the stored report immediately. **Clear History** also clears completed results in memory. Configured paths and arguments remain saved.
 
 ## Releasing
 
@@ -61,7 +59,7 @@ An explicit `VERSION` is required. This tags `v1.1.0` and pushes the tag, which 
 - Scripts receive `THEME_MODE=dark` or `THEME_MODE=light` as an environment variable
 - Arguments support whitespace splitting, quoted values, and backslash escaping; shell expansion and command chaining are not evaluated
 - Script output includes stdout and stderr; details retain the last 64 KiB and indicate when earlier output was omitted
-- Tests use the path and arguments configured when you click **Test**; editing those fields hides a result for the old configuration
+- Automatic changes and tests capture the exact path and arguments when queued. Trailing spaces in a path count as part of the filename. For tests, editing those fields hides a result for the old configuration
 - Scripts must be executable (`chmod +x your_script.sh`)
 - If the app quits with an automatic theme change queued or running, it runs the current mode's script again on the next launch
 - Script execution times out after 30 seconds for safety; the timeout terminates the script and any processes it started
@@ -80,6 +78,7 @@ An explicit `VERSION` is required. This tags `v1.1.0` and pushes the tag, which 
 
 ```bash
 make test
+make ui-test  # Opens a temporary Settings window in a graphical macOS session
 ```
 
 GitHub Actions runs the tests and builds the app on pushes to `main` and pull requests. Release builds also run the tests before packaging the app.

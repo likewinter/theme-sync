@@ -74,13 +74,13 @@ func awaitSignal(_ semaphore: DispatchSemaphore, _ message: String) throws {
 func testSchedulerSkipsUnchangedThemeAfterCompletedRun() throws {
     let defaults = MemoryDefaults()
     let firstRuns = RunRecorder()
-    let first = ThemeScriptScheduler(defaults: defaults) { firstRuns.record($0) }
+    let first = ThemeScriptScheduler(defaults: defaults) { mode, _ in firstRuns.record(mode) }
     first.start(isDark: true)
     try awaitSignal(defaults.acknowledged, "initial theme run should finish")
     try assertEqual(firstRuns.snapshot(), [true], "initial theme run")
 
     let restartedRuns = RunRecorder()
-    let restarted = ThemeScriptScheduler(defaults: defaults) { restartedRuns.record($0) }
+    let restarted = ThemeScriptScheduler(defaults: defaults) { mode, _ in restartedRuns.record(mode) }
     restarted.start(isDark: true)
     restarted.themeDidChange(isDark: true)
     restarted.runManually(isDark: false)
@@ -94,7 +94,7 @@ func testSchedulerRecoversQueuedThemeAfterRestart() throws {
     let firstRuns = RunRecorder()
     let release = DispatchSemaphore(value: 0)
     defer { release.signal() }
-    let first = ThemeScriptScheduler(defaults: defaults) { isDark in
+    let first = ThemeScriptScheduler(defaults: defaults) { isDark, _ in
         if firstRuns.record(isDark) == 0 { release.wait() }
     }
     first.start(isDark: true)
@@ -108,7 +108,7 @@ func testSchedulerRecoversQueuedThemeAfterRestart() throws {
     for currentMode in [false, true] {
         let restored = MemoryDefaults(values: saved)
         let runs = RunRecorder()
-        let restarted = ThemeScriptScheduler(defaults: restored) { runs.record($0) }
+        let restarted = ThemeScriptScheduler(defaults: restored) { mode, _ in runs.record(mode) }
         restarted.start(isDark: currentMode)
         try awaitSignal(restored.acknowledged, "unfinished theme should run after restart")
         try assertEqual(runs.snapshot(), [currentMode], "recovery should use the current system theme")
@@ -121,7 +121,7 @@ func testSchedulerKeepsNewerThemePendingWhenOlderRunCompletes() throws {
     let runs = RunRecorder()
     let release = DispatchSemaphore(value: 0)
     defer { release.signal(); release.signal() }
-    let scheduler = ThemeScriptScheduler(defaults: defaults) { isDark in
+    let scheduler = ThemeScriptScheduler(defaults: defaults) { isDark, _ in
         runs.record(isDark)
         release.wait()
     }
@@ -141,7 +141,7 @@ func testSchedulerRecoversInProgressThemeAfterRestart() throws {
     let firstRuns = RunRecorder()
     let release = DispatchSemaphore(value: 0)
     defer { release.signal() }
-    let first = ThemeScriptScheduler(defaults: defaults) { isDark in
+    let first = ThemeScriptScheduler(defaults: defaults) { isDark, _ in
         firstRuns.record(isDark)
         release.wait()
     }
@@ -150,7 +150,7 @@ func testSchedulerRecoversInProgressThemeAfterRestart() throws {
 
     let restored = MemoryDefaults(values: defaults.snapshot())
     let recoveredRuns = RunRecorder()
-    let restarted = ThemeScriptScheduler(defaults: restored) { recoveredRuns.record($0) }
+    let restarted = ThemeScriptScheduler(defaults: restored) { mode, _ in recoveredRuns.record(mode) }
     restarted.start(isDark: true)
     try awaitSignal(restored.acknowledged, "interrupted in-progress script should be retried")
     try assertEqual(recoveredRuns.snapshot(), [true], "same theme should recover an interrupted run")
@@ -161,7 +161,7 @@ func testSchedulerCoalescesLatestThemeAndIgnoresDuplicates() throws {
     let runs = RunRecorder()
     let release = DispatchSemaphore(value: 0)
     defer { release.signal() }
-    let scheduler = ThemeScriptScheduler(defaults: defaults) { isDark in
+    let scheduler = ThemeScriptScheduler(defaults: defaults) { isDark, _ in
         if runs.record(isDark) == 0 { release.wait() }
     }
     scheduler.start(isDark: true)
@@ -181,7 +181,7 @@ func testSchedulerManualRunsPreserveQueuedThemeChanges() throws {
     let runs = RunRecorder()
     let release = DispatchSemaphore(value: 0)
     defer { release.signal() }
-    let scheduler = ThemeScriptScheduler(defaults: defaults) { isDark in
+    let scheduler = ThemeScriptScheduler(defaults: defaults) { isDark, _ in
         if runs.record(isDark) == 0 { release.wait() }
     }
     scheduler.start(isDark: true)
@@ -203,7 +203,7 @@ func testSchedulerManualRunDoesNotAcknowledgeInterruptedThemeChange() throws {
         DefaultsKeys.pendingThemeChange: "interrupted-run"
     ])
     let runs = RunRecorder()
-    let scheduler = ThemeScriptScheduler(defaults: defaults) { runs.record($0) }
+    let scheduler = ThemeScriptScheduler(defaults: defaults) { mode, _ in runs.record(mode) }
     scheduler.runManually(isDark: false)
     try awaitSignal(runs.started, "manual light script should run")
     scheduler.runManually(isDark: true)

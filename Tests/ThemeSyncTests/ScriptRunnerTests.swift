@@ -290,6 +290,8 @@ struct TestRunner {
             ("testExecutionReportCanBeRestoredWithoutLosingDetails", testExecutionReportCanBeRestoredWithoutLosingDetails),
             ("testConfigurationRejectsDirectoriesAndNonExecutableFiles", testConfigurationRejectsDirectoriesAndNonExecutableFiles),
             ("testSchedulerUsesManualConfigurationCapturedWhenRequested", testSchedulerUsesManualConfigurationCapturedWhenRequested),
+            ("testExactScriptPath", testExactScriptPath),
+            ("testQueuedAutomaticSnapshot", testQueuedAutomaticSnapshot),
         ]
 
         for (name, test) in tests {

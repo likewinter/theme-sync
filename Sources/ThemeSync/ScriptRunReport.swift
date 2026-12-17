@@ -5,7 +5,7 @@ struct ScriptConfiguration: Equatable {
     let arguments: String
 
     init(path: String, arguments: String) {
-        self.path = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.path = path
         self.arguments = arguments
     }
 
@@ -16,8 +16,10 @@ struct ScriptConfiguration: Equatable {
         )
     }
 
+    var isConfigured: Bool { !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     var problem: String? {
-        guard !path.isEmpty else { return "Choose a script before testing." }
+        guard isConfigured else { return "Choose a script before testing." }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else {
             return "File not found. Choose an existing script."

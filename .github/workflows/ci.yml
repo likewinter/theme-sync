@@ -16,5 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run tests
         run: make test
+      - name: Test native settings and menu
+        run: make ui-test
       - name: Build app
         run: make app
